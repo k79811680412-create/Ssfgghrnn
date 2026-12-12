@@ -1,0 +1,94 @@
+name: APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack vadimApp_updated.zip
+        run: |
+          archive=$(ls -t vadimApp_updated*.zip 2>/dev/null | head -n 1 || true)
+          if [ -z "$archive" ]; then
+            echo "::error::В корне репозитория нет vadimApp_updated.zip"
+            {
+              echo "## Нет архива проекта"
+              echo "В корне репозитория нет vadimApp_updated.zip. Загрузите его: Code -> Add file -> Upload files."
+              echo "Сейчас в корне:"
+              echo '```'
+              ls -la
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "Архив: $archive"
+          unzip -o "$archive" -x '.github/*'
+          for f in build.gradle settings.gradle src/main/AndroidManifest.xml; do
+            if [ ! -f "$f" ]; then
+              echo "::error::После распаковки нет файла $f"
+              exit 1
+            fi
+          done
+          ls -la
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Prepare Android SDK
+        run: |
+          SDKM="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-34" "build-tools;34.0.0" > /dev/null || true
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build debug APK
+        run: |
+          set +e
+          gradle assembleDebug --stacktrace --console=plain > build.log 2>&1
+          code=$?
+          tail -n 15 build.log
+          if [ "$code" -ne 0 ]; then
+            {
+              echo "## Сборка не прошла"
+              echo
+              echo "Главные строки ошибки:"
+              echo '```'
+              grep -n -E "error:|^e: |What went wrong|Execution failed|Could not|FAILED" build.log | head -n 40
+              echo '```'
+              echo
+              echo "Конец лога:"
+              echo '```'
+              tail -n 40 build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$code"
+
+      - name: Collect APK
+        run: |
+          set -e
+          ls -la build/outputs/apk/debug/
+          cp build/outputs/apk/debug/*.apk vadimApp.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vadimApp
+          path: vadimApp.apk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
